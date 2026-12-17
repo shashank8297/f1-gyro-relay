@@ -15,39 +15,53 @@ HTML_PAGE = """<!DOCTYPE html>
   body {
     margin: 0; height: 100vh; width: 100vw; overflow: hidden;
     background: #111; color: #fff; font-family: system-ui, sans-serif;
-    display: flex; flex-direction: column; padding: 12px; gap: 12px;
+    display: flex; flex-direction: column; padding: 10px; gap: 10px;
   }
   .top-bar {
     display: flex; justify-content: space-between; align-items: center;
-    padding: 6px 14px; background: #1c1c1c; border-radius: 8px; font-size: 13px;
+    padding: 6px 12px; background: #1c1c1c; border-radius: 8px; font-size: 13px;
   }
   .top-bar button {
-    padding: 6px 12px; border: none; border-radius: 6px;
+    padding: 6px 10px; border: none; border-radius: 6px;
     background: #e10600; color: #fff; font-weight: bold; font-size: 12px;
   }
-  .top-bar button.secondary { background: #333; margin-left: 6px; }
+  .top-bar button.secondary { background: #333; margin-left: 4px; }
   .top-bar button.active-toggle { background: #0070f3; }
   #steerReadout { font-size: 16px; font-weight: bold; color: #ffd400; }
 
   .grid {
-    flex: 1; display: flex; justify-content: space-between; gap: 24px;
+    flex: 1; display: flex; justify-content: space-between; gap: 12px;
   }
   .col {
-    flex: 1; display: flex; flex-direction: column; gap: 14px;
+    flex: 1; display: flex; flex-direction: column; gap: 10px;
+  }
+  .center-col {
+    width: 118px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
   }
   .btn {
-    border: 3px solid #000; border-radius: 12px;
+    border: 2px solid #000; border-radius: 10px;
     display: flex; justify-content: center; align-items: center;
-    font-weight: 900; letter-spacing: 1px; color: #fff;
-    text-shadow: 0 2px 4px rgba(0,0,0,0.6);
+    font-weight: 900; letter-spacing: 0.5px; color: #fff;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.6); text-align: center;
   }
   .gear {
-    height: 24%; font-size: 24px;
+    height: 24%; font-size: 22px;
   }
   #gUp { background: #4da86f; }
   #gUp.active { background: #7dffab; color: #000; }
   #gDown { background: #8f3b28; }
   #gDown.active { background: #d95a3e; }
+
+  .mid-btn {
+    flex: 1; font-size: 13px; background: #262626;
+  }
+  .mid-btn.active { background: #ffd400; color: #000; }
+  #drsBtn { background: #0a58ca; }
+  #drsBtn.active { background: #3d8bfd; }
+  #ersBtn { background: #b45309; }
+  #ersBtn.active { background: #f59e0b; color: #000; }
+  #pitBtn { background: #6b21a8; }
+  #pitBtn.active { background: #a855f7; }
 
   /* Pressure-sensitive vertical slider track */
   .slider-track {
@@ -70,8 +84,8 @@ HTML_PAGE = """<!DOCTYPE html>
     pointer-events: none; font-weight: 900;
     text-shadow: 0 2px 6px rgba(0,0,0,0.85);
   }
-  .slider-title { font-size: 32px; display: block; }
-  .slider-pct { font-size: 22px; color: #fff275; margin-top: 4px; display: block; }
+  .slider-title { font-size: 28px; display: block; }
+  .slider-pct { font-size: 20px; color: #fff275; margin-top: 4px; display: block; }
 </style>
 </head>
 <body>
@@ -98,6 +112,15 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
     </div>
 
+    <!-- Center Strip: Essential F1 Buttons -->
+    <div class="center-col">
+      <div id="drsBtn" class="btn mid-btn">DRS<br>(Y)</div>
+      <div id="ersBtn" class="btn mid-btn">OVERTAKE<br>(B)</div>
+      <div id="pitBtn" class="btn mid-btn">PIT LIMIT<br>(LB)</div>
+      <div id="mfdBtn" class="btn mid-btn">MFD / CAM<br>(RB)</div>
+      <div id="pauseBtn" class="btn mid-btn">PAUSE</div>
+    </div>
+
     <!-- Right Side: G-DO over Pressure GAS -->
     <div class="col">
       <div id="gDown" class="btn gear">G-DO</div>
@@ -121,7 +144,11 @@ let currentBeta = 0;
 let gyroRunning = false;
 let snapToZeroOnRelease = true;
 
-const state = { steer: 0, rt: 0, lt: 0, a: 0, b: 0, x: 0, y: 0 };
+const state = {
+  steer: 0, rt: 0, lt: 0,
+  a: 0, b: 0, x: 0, y: 0,
+  lb: 0, rb: 0, start: 0
+};
 
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
@@ -182,6 +209,11 @@ function bindTouch(id, key) {
 
 bindTouch('gUp', 'a');
 bindTouch('gDown', 'x');
+bindTouch('drsBtn', 'y');
+bindTouch('ersBtn', 'b');
+bindTouch('pitBtn', 'lb');
+bindTouch('mfdBtn', 'rb');
+bindTouch('pauseBtn', 'start');
 
 function bindVerticalSlider(trackId, fillId, pctId, stateKey) {
   const track = document.getElementById(trackId);
@@ -191,7 +223,6 @@ function bindVerticalSlider(trackId, fillId, pctId, stateKey) {
 
   function updateFromClientY(clientY) {
     const rect = track.getBoundingClientRect();
-    // Bottom of track = 0.0, top of track = 1.0
     const ratio = (rect.bottom - clientY) / rect.height;
     const clamped = Math.max(0, Math.min(1, ratio));
     const rounded = Number(clamped.toFixed(2));
@@ -212,35 +243,29 @@ function bindVerticalSlider(trackId, fillId, pctId, stateKey) {
     active = true;
     updateFromClientY(e.touches[0].clientY);
   });
-
   track.addEventListener('touchmove', (e) => {
     e.preventDefault();
     if (!active) return;
     updateFromClientY(e.touches[0].clientY);
   });
-
   track.addEventListener('touchend', (e) => {
     e.preventDefault();
     active = false;
     resetSlider();
   });
-
   track.addEventListener('touchcancel', (e) => {
     e.preventDefault();
     active = false;
     resetSlider();
   });
-
   track.addEventListener('mousedown', (e) => {
     active = true;
     updateFromClientY(e.clientY);
   });
-
   window.addEventListener('mousemove', (e) => {
     if (!active) return;
     updateFromClientY(e.clientY);
   });
-
   window.addEventListener('mouseup', () => {
     if (!active) return;
     active = false;
