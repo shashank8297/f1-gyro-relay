@@ -1,8 +1,23 @@
 import os
+import sys
+import json
+import time
+import logging
 from aiohttp import web
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    stream=sys.stdout,
+    force=True,
+)
+log = logging.getLogger("f1-relay")
 
 pc_ws = None
 phone_ws = None
+phone_pkt_count = 0
+pc_fwd_count = 0
+last_log_time = 0.0
 
 HTML_PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -160,6 +175,7 @@ let snapToZeroOnRelease = true;
 let sensitivity = 1.0;
 const baseMaxAngle = 35;
 let lastVib = 0;
+let sentCount = 0;
 
 const state = {
   steer: 0, rt: 0, lt: 0,
@@ -167,12 +183,19 @@ const state = {
   lb: 0, rb: 0, start: 0
 };
 
+function renderStatus(label) {
+  statusEl.textContent = `${label} (${sentCount})`;
+}
+
 function connect() {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-  ws = new WebSocket(proto + location.host + '/ws?role=phone');
-  ws.onopen = () => statusEl.textContent = 'Connected';
-  ws.onclose = () => {
-    statusEl.textContent = 'Reconnecting...';
+  const url = proto + location.host + '/ws?role=phone';
+  renderStatus('Connecting');
+  ws = new WebSocket(url);
+  ws.onopen = () => renderStatus('Connected');
+  ws.onerror = () => renderStatus('WS Error');
+  ws.onclose = (ev) => {
+    renderStatus(`Closed:${ev.code}`);
     setTimeout(connect, 1500);
   };
   ws.onmessage = (event) => {
@@ -337,6 +360,10 @@ bindVerticalSlider('gasTrack', 'gasFill', 'gasPct', 'rt');
 setInterval(() => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(state));
+    sentCount += 1;
+    if (sentCount % 30 === 0) {
+      renderStatus('Connected');
+    }
   }
 }, 16);
 </script>
@@ -345,35 +372,54 @@ setInterval(() => {
 """
 
 async def index(request):
+    log.info("GET / from %s", request.remote)
     return web.Response(text=HTML_PAGE, content_type='text/html')
 
 async def ws_handler(request):
-    global pc_ws, phone_ws
+    global pc_ws, phone_ws, phone_pkt_count, pc_fwd_count, last_log_time
     role = request.query.get('role', 'phone')
-    ws = web.WebSocketResponse()
+    ws = web.WebSocketResponse(heartbeat=25.0)
     await ws.prepare(request)
 
     if role == 'pc':
         pc_ws = ws
-        print("AntCloud PC connected")
+        log.info("PC WebSocket connected (remote=%s)", request.remote)
     else:
         phone_ws = ws
-        print("Phone connected")
+        phone_pkt_count = 0
+        log.info("PHONE WebSocket connected (remote=%s)", request.remote)
 
     try:
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
-                if role == 'phone' and pc_ws and not pc_ws.closed:
-                    await pc_ws.send_str(msg.data)
-                elif role == 'pc' and phone_ws and not phone_ws.closed:
-                    await phone_ws.send_str(msg.data)
+                if role == 'phone':
+                    phone_pkt_count += 1
+                    now = time.monotonic()
+                    pc_ready = bool(pc_ws and not pc_ws.closed)
+                    if pc_ready:
+                        await pc_ws.send_str(msg.data)
+                        pc_fwd_count += 1
+                    if now - last_log_time >= 2.0 or phone_pkt_count <= 5:
+                        last_log_time = now
+                        log.info(
+                            "PHONE rx#%d pc_ready=%s fwd#%d payload=%s",
+                            phone_pkt_count, pc_ready, pc_fwd_count, msg.data
+                        )
+                elif role == 'pc':
+                    if phone_ws and not phone_ws.closed:
+                        await phone_ws.send_str(msg.data)
+                        log.info("PC->PHONE rumble forwarded: %s", msg.data)
+            elif msg.type in (web.WSMsgType.ERROR, web.WSMsgType.CLOSE):
+                log.warning("WS non-text frame role=%s type=%s err=%s", role, msg.type, ws.exception())
+    except Exception as exc:
+        log.exception("WS loop error for role=%s: %s", role, exc)
     finally:
         if role == 'pc' and pc_ws is ws:
             pc_ws = None
-            print("AntCloud PC disconnected")
+            log.info("PC WebSocket disconnected")
         elif role == 'phone' and phone_ws is ws:
             phone_ws = None
-            print("Phone disconnected")
+            log.info("PHONE WebSocket disconnected (total rx=%d)", phone_pkt_count)
     return ws
 
 app = web.Application()
@@ -382,4 +428,5 @@ app.router.add_get('/ws', ws_handler)
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
+    log.info("Starting relay_server on 0.0.0.0:%d", port)
     web.run_app(app, host='0.0.0.0', port=port)
