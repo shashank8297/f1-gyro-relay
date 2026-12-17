@@ -1,6 +1,5 @@
 import os
 import sys
-import json
 import time
 import logging
 from aiohttp import web
@@ -13,8 +12,8 @@ logging.basicConfig(
 )
 log = logging.getLogger("f1-relay")
 
-pc_ws = None
-phone_ws = None
+pc_clients = set()
+phone_clients = set()
 phone_pkt_count = 0
 pc_fwd_count = 0
 last_log_time = 0.0
@@ -376,18 +375,17 @@ async def index(request):
     return web.Response(text=HTML_PAGE, content_type='text/html')
 
 async def ws_handler(request):
-    global pc_ws, phone_ws, phone_pkt_count, pc_fwd_count, last_log_time
+    global phone_pkt_count, pc_fwd_count, last_log_time
     role = request.query.get('role', 'phone')
     ws = web.WebSocketResponse(heartbeat=25.0)
     await ws.prepare(request)
 
     if role == 'pc':
-        pc_ws = ws
-        log.info("PC WebSocket connected (remote=%s)", request.remote)
+        pc_clients.add(ws)
+        log.info("PC WebSocket connected (remote=%s, total_pc=%d)", request.remote, len(pc_clients))
     else:
-        phone_ws = ws
-        phone_pkt_count = 0
-        log.info("PHONE WebSocket connected (remote=%s)", request.remote)
+        phone_clients.add(ws)
+        log.info("PHONE WebSocket connected (remote=%s, total_phone=%d)", request.remote, len(phone_clients))
 
     try:
         async for msg in ws:
@@ -395,31 +393,41 @@ async def ws_handler(request):
                 if role == 'phone':
                     phone_pkt_count += 1
                     now = time.monotonic()
-                    pc_ready = bool(pc_ws and not pc_ws.closed)
-                    if pc_ready:
-                        await pc_ws.send_str(msg.data)
-                        pc_fwd_count += 1
+                    live_pcs = [c for c in list(pc_clients) if not c.closed]
+                    pc_ready = len(live_pcs) > 0
+                    sent_this_pkt = 0
+                    for client in live_pcs:
+                        try:
+                            await client.send_str(msg.data)
+                            pc_fwd_count += 1
+                            sent_this_pkt += 1
+                        except Exception as send_exc:
+                            log.warning("Removing dead PC socket: %s", send_exc)
+                            pc_clients.discard(client)
                     if now - last_log_time >= 2.0 or phone_pkt_count <= 5:
                         last_log_time = now
                         log.info(
-                            "PHONE rx#%d pc_ready=%s fwd#%d payload=%s",
-                            phone_pkt_count, pc_ready, pc_fwd_count, msg.data
+                            "PHONE rx#%d pc_ready=%s sent=%d fwd#%d payload=%s",
+                            phone_pkt_count, pc_ready, sent_this_pkt, pc_fwd_count, msg.data
                         )
                 elif role == 'pc':
-                    if phone_ws and not phone_ws.closed:
-                        await phone_ws.send_str(msg.data)
-                        log.info("PC->PHONE rumble forwarded: %s", msg.data)
+                    for pclient in [p for p in list(phone_clients) if not p.closed]:
+                        try:
+                            await pclient.send_str(msg.data)
+                        except Exception:
+                            phone_clients.discard(pclient)
+                    log.info("PC->PHONE rumble forwarded: %s", msg.data)
             elif msg.type in (web.WSMsgType.ERROR, web.WSMsgType.CLOSE):
                 log.warning("WS non-text frame role=%s type=%s err=%s", role, msg.type, ws.exception())
     except Exception as exc:
         log.exception("WS loop error for role=%s: %s", role, exc)
     finally:
-        if role == 'pc' and pc_ws is ws:
-            pc_ws = None
-            log.info("PC WebSocket disconnected")
-        elif role == 'phone' and phone_ws is ws:
-            phone_ws = None
-            log.info("PHONE WebSocket disconnected (total rx=%d)", phone_pkt_count)
+        if role == 'pc':
+            pc_clients.discard(ws)
+            log.info("PC WebSocket disconnected (remaining_pc=%d)", len(pc_clients))
+        else:
+            phone_clients.discard(ws)
+            log.info("PHONE WebSocket disconnected (remaining_phone=%d, total_rx=%d)", len(phone_clients), phone_pkt_count)
     return ws
 
 app = web.Application()
