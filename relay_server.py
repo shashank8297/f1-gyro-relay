@@ -18,16 +18,23 @@ HTML_PAGE = """<!DOCTYPE html>
     display: flex; flex-direction: column; padding: 10px; gap: 10px;
   }
   .top-bar {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 6px 12px; background: #1c1c1c; border-radius: 8px; font-size: 13px;
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    padding: 6px 10px; background: #1c1c1c; border-radius: 8px; font-size: 12px; gap: 8px;
   }
   .top-bar button {
-    padding: 6px 10px; border: none; border-radius: 6px;
+    padding: 5px 9px; border: none; border-radius: 6px;
     background: #e10600; color: #fff; font-weight: bold; font-size: 12px;
   }
-  .top-bar button.secondary { background: #333; margin-left: 4px; }
+  .top-bar button.secondary { background: #333; }
   .top-bar button.active-toggle { background: #0070f3; }
-  #steerReadout { font-size: 16px; font-weight: bold; color: #ffd400; }
+  .sens-box {
+    display: flex; align-items: center; gap: 6px;
+    background: #252525; padding: 3px 8px; border-radius: 6px;
+  }
+  .sens-box input[type="range"] {
+    width: 85px; accent-color: #ffd400;
+  }
+  #steerReadout { font-size: 15px; font-weight: bold; color: #ffd400; min-width: 48px; text-align: center; }
 
   .grid {
     flex: 1; display: flex; justify-content: space-between; gap: 12px;
@@ -63,7 +70,6 @@ HTML_PAGE = """<!DOCTYPE html>
   #pitBtn { background: #6b21a8; }
   #pitBtn.active { background: #a855f7; }
 
-  /* Pressure-sensitive vertical slider track */
   .slider-track {
     position: relative; flex: 1; overflow: hidden;
     border: 3px solid #000; border-radius: 12px;
@@ -92,7 +98,15 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="top-bar">
     <span id="status">Disconnected</span>
     <span id="steerReadout">0%</span>
-    <div>
+
+    <div class="sens-box">
+      <button id="sensDown" class="secondary">-</button>
+      <span>Sens: <strong id="sensVal">1.0x</strong></span>
+      <input id="sensSlider" type="range" min="0.5" max="2.2" step="0.1" value="1.0" />
+      <button id="sensUp" class="secondary">+</button>
+    </div>
+
+    <div style="display:flex; gap:5px;">
       <button id="gyroBtn">Start Gyro</button>
       <button id="calBtn" class="secondary">Zero</button>
       <button id="holdBtn" class="secondary">Snap: ON</button>
@@ -100,7 +114,6 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 
   <div class="grid">
-    <!-- Left Side: G-UP over Pressure BRAKE -->
     <div class="col">
       <div id="gUp" class="btn gear">G-UP</div>
       <div id="brakeTrack" class="slider-track">
@@ -112,7 +125,6 @@ HTML_PAGE = """<!DOCTYPE html>
       </div>
     </div>
 
-    <!-- Center Strip: Essential F1 Buttons -->
     <div class="center-col">
       <div id="drsBtn" class="btn mid-btn">DRS<br>(Y)</div>
       <div id="ersBtn" class="btn mid-btn">OVERTAKE<br>(B)</div>
@@ -121,7 +133,6 @@ HTML_PAGE = """<!DOCTYPE html>
       <div id="pauseBtn" class="btn mid-btn">PAUSE</div>
     </div>
 
-    <!-- Right Side: G-DO over Pressure GAS -->
     <div class="col">
       <div id="gDown" class="btn gear">G-DO</div>
       <div id="gasTrack" class="slider-track">
@@ -138,11 +149,16 @@ HTML_PAGE = """<!DOCTYPE html>
 const statusEl = document.getElementById('status');
 const readoutEl = document.getElementById('steerReadout');
 const holdBtn = document.getElementById('holdBtn');
+const sensSlider = document.getElementById('sensSlider');
+const sensValEl = document.getElementById('sensVal');
+
 let ws = null;
 let zeroOffset = 0;
 let currentBeta = 0;
 let gyroRunning = false;
 let snapToZeroOnRelease = true;
+let sensitivity = 1.0;
+const baseMaxAngle = 35;
 
 const state = {
   steer: 0, rt: 0, lt: 0,
@@ -158,17 +174,33 @@ function connect() {
 }
 connect();
 
-function tiltToSteer(deg, maxAngle = 35, deadzone = 3) {
-  if (Math.abs(deg) < deadzone) return 0;
-  const adjusted = Math.sign(deg) * (Math.abs(deg) - deadzone);
-  return Math.max(-1, Math.min(1, adjusted / (maxAngle - deadzone)));
+function computeSteerFromCurrent() {
+  const rawDeg = currentBeta - zeroOffset;
+  const effectiveMaxAngle = Math.max(12, baseMaxAngle / sensitivity);
+  const deadzone = 3;
+  if (Math.abs(rawDeg) < deadzone) return 0;
+  const adjusted = Math.sign(rawDeg) * (Math.abs(rawDeg) - deadzone);
+  return Math.max(-1, Math.min(1, adjusted / (effectiveMaxAngle - deadzone)));
 }
+
+function setSensitivity(val) {
+  sensitivity = Number(Math.max(0.5, Math.min(2.2, val)).toFixed(1));
+  sensSlider.value = sensitivity;
+  sensValEl.textContent = sensitivity.toFixed(1) + 'x';
+  if (gyroRunning) {
+    state.steer = Number(computeSteerFromCurrent().toFixed(3));
+    readoutEl.textContent = Math.round(state.steer * 100) + '%';
+  }
+}
+
+sensSlider.addEventListener('input', (e) => setSensitivity(parseFloat(e.target.value)));
+document.getElementById('sensDown').addEventListener('click', () => setSensitivity(sensitivity - 0.1));
+document.getElementById('sensUp').addEventListener('click', () => setSensitivity(sensitivity + 0.1));
 
 function handleOrientation(e) {
   if (e.beta === null) return;
   currentBeta = e.beta;
-  const rawDeg = currentBeta - zeroOffset;
-  state.steer = Number(tiltToSteer(rawDeg).toFixed(3));
+  state.steer = Number(computeSteerFromCurrent().toFixed(3));
   readoutEl.textContent = Math.round(state.steer * 100) + '%';
 }
 
