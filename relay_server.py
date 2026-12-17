@@ -159,6 +159,7 @@ let gyroRunning = false;
 let snapToZeroOnRelease = true;
 let sensitivity = 1.0;
 const baseMaxAngle = 35;
+let lastVib = 0;
 
 const state = {
   steer: 0, rt: 0, lt: 0,
@@ -170,7 +171,23 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
   ws = new WebSocket(proto + location.host + '/ws?role=phone');
   ws.onopen = () => statusEl.textContent = 'Connected';
-  ws.onclose = () => { statusEl.textContent = 'Reconnecting...'; setTimeout(connect, 1500); };
+  ws.onclose = () => {
+    statusEl.textContent = 'Reconnecting...';
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      if (typeof data.vib !== 'undefined' && navigator.vibrate) {
+        const now = Date.now();
+        if (data.vib > 0.08 && now - lastVib > 70) {
+          const ms = Math.round(25 + data.vib * 75);
+          navigator.vibrate(ms);
+          lastVib = now;
+        }
+      }
+    } catch (err) {}
+  };
 }
 connect();
 
@@ -229,8 +246,17 @@ holdBtn.addEventListener('click', () => {
 
 function bindTouch(id, key) {
   const el = document.getElementById(id);
-  const on = (e) => { e.preventDefault(); state[key] = 1; el.classList.add('active'); };
-  const off = (e) => { e.preventDefault(); state[key] = 0; el.classList.remove('active'); };
+  const on = (e) => {
+    e.preventDefault();
+    state[key] = 1;
+    el.classList.add('active');
+    if (navigator.vibrate) navigator.vibrate(15);
+  };
+  const off = (e) => {
+    e.preventDefault();
+    state[key] = 0;
+    el.classList.remove('active');
+  };
   el.addEventListener('touchstart', on);
   el.addEventListener('touchend', off);
   el.addEventListener('touchcancel', off);
@@ -339,6 +365,8 @@ async def ws_handler(request):
             if msg.type == web.WSMsgType.TEXT:
                 if role == 'phone' and pc_ws and not pc_ws.closed:
                     await pc_ws.send_str(msg.data)
+                elif role == 'pc' and phone_ws and not phone_ws.closed:
+                    await phone_ws.send_str(msg.data)
     finally:
         if role == 'pc' and pc_ws is ws:
             pc_ws = None
