@@ -1,8 +1,6 @@
 import os
-import json
 from aiohttp import web
 
-# Holds the latest connected AntCloud PC and phone clients
 pc_ws = None
 phone_ws = None
 
@@ -17,65 +15,111 @@ HTML_PAGE = """<!DOCTYPE html>
   body {
     margin: 0; height: 100vh; width: 100vw; overflow: hidden;
     background: #111; color: #fff; font-family: system-ui, sans-serif;
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; padding: 12px; gap: 12px;
   }
   .top-bar {
     display: flex; justify-content: space-between; align-items: center;
-    padding: 8px 14px; background: #1c1c1c; font-size: 13px;
+    padding: 6px 14px; background: #1c1c1c; border-radius: 8px; font-size: 13px;
   }
   .top-bar button {
     padding: 6px 12px; border: none; border-radius: 6px;
-    background: #e10600; color: #fff; font-weight: bold; font-size: 13px;
+    background: #e10600; color: #fff; font-weight: bold; font-size: 12px;
   }
-  .top-bar button.secondary { background: #333; }
-  .pad-area { flex: 1; display: flex; }
-  .pedal {
-    flex: 1; display: flex; flex-direction: column; justify-content: center; align-items: center;
-    font-size: 24px; font-weight: bold; border: 2px solid #222;
+  .top-bar button.secondary { background: #333; margin-left: 6px; }
+  .top-bar button.active-toggle { background: #0070f3; }
+  #steerReadout { font-size: 16px; font-weight: bold; color: #ffd400; }
+
+  .grid {
+    flex: 1; display: flex; justify-content: space-between; gap: 24px;
   }
-  #brake { background: #3b1111; }
-  #brake.active { background: #c00; }
-  #gas { background: #103319; }
-  #gas.active { background: #0a0; }
-  .center {
-    width: 170px; display: flex; flex-direction: column; justify-content: space-around;
-    align-items: center; padding: 10px; background: #181818;
+  .col {
+    flex: 1; display: flex; flex-direction: column; gap: 14px;
   }
-  .btn-small {
-    width: 100%; padding: 14px 0; border-radius: 10px; border: none;
-    background: #2b2b2b; color: #fff; font-weight: bold; font-size: 15px;
+  .btn {
+    border: 3px solid #000; border-radius: 12px;
+    display: flex; justify-content: center; align-items: center;
+    font-weight: 900; letter-spacing: 1px; color: #fff;
+    text-shadow: 0 2px 4px rgba(0,0,0,0.6);
   }
-  .btn-small.active { background: #0070f3; }
-  #steerReadout { font-size: 18px; font-weight: bold; color: #ffd400; }
+  .gear {
+    height: 24%; font-size: 24px;
+  }
+  #gUp { background: #4da86f; }
+  #gUp.active { background: #7dffab; color: #000; }
+  #gDown { background: #8f3b28; }
+  #gDown.active { background: #d95a3e; }
+
+  /* Pressure-sensitive vertical slider track */
+  .slider-track {
+    position: relative; flex: 1; overflow: hidden;
+    border: 3px solid #000; border-radius: 12px;
+    display: flex; justify-content: center; align-items: center;
+  }
+  #brakeTrack { background: #2a0c0e; }
+  #gasTrack { background: #0b2912; }
+
+  .slider-fill {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    height: 0%; pointer-events: none; transition: height 0.02s linear;
+  }
+  #brakeFill { background: #e01b24; }
+  #gasFill { background: #19a33c; }
+
+  .slider-label {
+    position: relative; z-index: 2; text-align: center;
+    pointer-events: none; font-weight: 900;
+    text-shadow: 0 2px 6px rgba(0,0,0,0.85);
+  }
+  .slider-title { font-size: 32px; display: block; }
+  .slider-pct { font-size: 22px; color: #fff275; margin-top: 4px; display: block; }
 </style>
 </head>
 <body>
   <div class="top-bar">
     <span id="status">Disconnected</span>
+    <span id="steerReadout">0%</span>
     <div>
       <button id="gyroBtn">Start Gyro</button>
       <button id="calBtn" class="secondary">Zero</button>
+      <button id="holdBtn" class="secondary">Snap: ON</button>
     </div>
   </div>
-  <div class="pad-area">
-    <div id="brake" class="pedal">BRAKE<br>(LT)</div>
-    <div class="center">
-      <button id="btnY" class="btn-small">ERS / Y</button>
-      <div id="steerReadout">0%</div>
-      <button id="btnX" class="btn-small">GEAR - (X)</button>
-      <button id="btnA" class="btn-small">GEAR + (A)</button>
-      <button id="btnB" class="btn-small">DRS / B</button>
+
+  <div class="grid">
+    <!-- Left Side: G-UP over Pressure BRAKE -->
+    <div class="col">
+      <div id="gUp" class="btn gear">G-UP</div>
+      <div id="brakeTrack" class="slider-track">
+        <div id="brakeFill" class="slider-fill"></div>
+        <div class="slider-label">
+          <span class="slider-title">BRAKE</span>
+          <span id="brakePct" class="slider-pct">0%</span>
+        </div>
+      </div>
     </div>
-    <div id="gas" class="pedal">GAS<br>(RT)</div>
+
+    <!-- Right Side: G-DO over Pressure GAS -->
+    <div class="col">
+      <div id="gDown" class="btn gear">G-DO</div>
+      <div id="gasTrack" class="slider-track">
+        <div id="gasFill" class="slider-fill"></div>
+        <div class="slider-label">
+          <span class="slider-title">GAS</span>
+          <span id="gasPct" class="slider-pct">0%</span>
+        </div>
+      </div>
+    </div>
   </div>
 
 <script>
 const statusEl = document.getElementById('status');
 const readoutEl = document.getElementById('steerReadout');
+const holdBtn = document.getElementById('holdBtn');
 let ws = null;
 let zeroOffset = 0;
 let currentBeta = 0;
 let gyroRunning = false;
+let snapToZeroOnRelease = true;
 
 const state = { steer: 0, rt: 0, lt: 0, a: 0, b: 0, x: 0, y: 0 };
 
@@ -118,6 +162,12 @@ document.getElementById('calBtn').addEventListener('click', () => {
   zeroOffset = currentBeta;
 });
 
+holdBtn.addEventListener('click', () => {
+  snapToZeroOnRelease = !snapToZeroOnRelease;
+  holdBtn.textContent = snapToZeroOnRelease ? 'Snap: ON' : 'Snap: OFF';
+  holdBtn.classList.toggle('active-toggle', !snapToZeroOnRelease);
+});
+
 function bindTouch(id, key) {
   const el = document.getElementById(id);
   const on = (e) => { e.preventDefault(); state[key] = 1; el.classList.add('active'); };
@@ -130,18 +180,82 @@ function bindTouch(id, key) {
   el.addEventListener('mouseleave', off);
 }
 
-bindTouch('gas', 'rt');
-bindTouch('brake', 'lt');
-bindTouch('btnA', 'a');
-bindTouch('btnB', 'b');
-bindTouch('btnX', 'x');
-bindTouch('btnY', 'y');
+bindTouch('gUp', 'a');
+bindTouch('gDown', 'x');
+
+function bindVerticalSlider(trackId, fillId, pctId, stateKey) {
+  const track = document.getElementById(trackId);
+  const fill = document.getElementById(fillId);
+  const pctEl = document.getElementById(pctId);
+  let active = false;
+
+  function updateFromClientY(clientY) {
+    const rect = track.getBoundingClientRect();
+    // Bottom of track = 0.0, top of track = 1.0
+    const ratio = (rect.bottom - clientY) / rect.height;
+    const clamped = Math.max(0, Math.min(1, ratio));
+    const rounded = Number(clamped.toFixed(2));
+    state[stateKey] = rounded;
+    fill.style.height = (rounded * 100) + '%';
+    pctEl.textContent = Math.round(rounded * 100) + '%';
+  }
+
+  function resetSlider() {
+    if (!snapToZeroOnRelease) return;
+    state[stateKey] = 0;
+    fill.style.height = '0%';
+    pctEl.textContent = '0%';
+  }
+
+  track.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    active = true;
+    updateFromClientY(e.touches[0].clientY);
+  });
+
+  track.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    if (!active) return;
+    updateFromClientY(e.touches[0].clientY);
+  });
+
+  track.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    active = false;
+    resetSlider();
+  });
+
+  track.addEventListener('touchcancel', (e) => {
+    e.preventDefault();
+    active = false;
+    resetSlider();
+  });
+
+  track.addEventListener('mousedown', (e) => {
+    active = true;
+    updateFromClientY(e.clientY);
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!active) return;
+    updateFromClientY(e.clientY);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!active) return;
+    active = false;
+    resetSlider();
+  });
+}
+
+bindVerticalSlider('brakeTrack', 'brakeFill', 'brakePct', 'lt');
+bindVerticalSlider('gasTrack', 'gasFill', 'gasPct', 'rt');
 
 setInterval(() => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(state));
   }
-}, 16); // ~60 Hz
+}, 16);
 </script>
 </body>
 </html>
